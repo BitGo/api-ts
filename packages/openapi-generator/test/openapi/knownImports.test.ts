@@ -216,3 +216,126 @@ testCase('route with t.identity codec', ROUTE_WITH_IDENTITY_CODEC, {
     schemas: {},
   },
 });
+
+const ROUTE_WITH_BRAND_PREDICATE = `
+import * as t from 'io-ts';
+import * as h from '@api-ts/io-ts-http';
+
+interface HexBrand {
+  readonly Hex: unique symbol;
+}
+
+/**
+ * A device fingerprint hash.
+ */
+export const FingerprintHash = t.brand(
+  t.string,
+  (s): s is t.Branded<string, HexBrand> => /^[0-9a-f]{64}$/.test(s),
+  'FingerprintHash',
+);
+
+/**
+ * @pattern ^written-by-hand$
+ */
+export const HandWritten = t.brand(
+  t.string,
+  (s): s is t.Branded<string, HexBrand> => /^[0-9a-f]{64}$/.test(s),
+  'HandWritten',
+);
+
+export const Opaque = t.brand(
+  t.string,
+  (s): s is t.Branded<string, HexBrand> => s.trim().length > 0,
+  'Opaque',
+);
+
+export const route = h.httpRoute({
+  path: '/activate',
+  method: 'POST',
+  request: h.httpRequest({
+    body: {
+      fingerprintHash: FingerprintHash,
+      handWritten: HandWritten,
+      opaque: Opaque,
+    },
+  }),
+  response: {
+    200: {
+      ok: t.boolean,
+    },
+  },
+});
+`;
+
+testCase('route with a brand predicate', ROUTE_WITH_BRAND_PREDICATE, {
+  openapi: '3.0.3',
+  info: {
+    title: 'Test',
+    version: '1.0.0',
+  },
+  paths: {
+    '/activate': {
+      post: {
+        parameters: [],
+        requestBody: {
+          content: {
+            'application/json': {
+              schema: {
+                type: 'object',
+                properties: {
+                  fingerprintHash: {
+                    $ref: '#/components/schemas/FingerprintHash',
+                  },
+                  handWritten: {
+                    $ref: '#/components/schemas/HandWritten',
+                  },
+                  opaque: {
+                    $ref: '#/components/schemas/Opaque',
+                  },
+                },
+                required: ['fingerprintHash', 'handWritten', 'opaque'],
+              },
+            },
+          },
+        },
+        responses: {
+          '200': {
+            description: 'OK',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    ok: {
+                      type: 'boolean',
+                    },
+                  },
+                  required: ['ok'],
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  components: {
+    schemas: {
+      FingerprintHash: {
+        title: 'FingerprintHash',
+        type: 'string',
+        description: 'A device fingerprint hash.',
+        pattern: '^[0-9a-f]{64}$',
+      },
+      HandWritten: {
+        title: 'HandWritten',
+        type: 'string',
+        pattern: '^written-by-hand$',
+      },
+      Opaque: {
+        title: 'Opaque',
+        type: 'string',
+      },
+    },
+  },
+});

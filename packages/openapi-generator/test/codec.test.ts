@@ -410,6 +410,81 @@ testCase('brand type is parsed', BRAND, {
   FOO: { type: 'string', primitive: true },
 });
 
+const REGEX_BRAND = `
+import * as t from 'io-ts';
+interface HexBrand {
+  readonly Hex: unique symbol;
+}
+export const HEX = t.brand(
+  t.string,
+  (s): s is t.Branded<string, HexBrand> => /^[0-9a-f]{64}$/.test(s),
+  'Hex',
+);
+export const BLOCK_BODY = t.brand(
+  t.string,
+  (s): s is t.Branded<string, HexBrand> => {
+    return /^[0-9a-f]{64}$/.test(s);
+  },
+  'Hex',
+);
+`;
+
+testCase('a regex brand predicate becomes a pattern', REGEX_BRAND, {
+  HEX: { type: 'string', primitive: true, pattern: '^[0-9a-f]{64}$' },
+  BLOCK_BODY: { type: 'string', primitive: true, pattern: '^[0-9a-f]{64}$' },
+});
+
+// Everything below is either inexpressible in OpenAPI or would change what the
+// pattern means, so the predicate stays erased rather than being approximated.
+const UNEXTRACTABLE_BRANDS = `
+import * as t from 'io-ts';
+interface B {
+  readonly B: unique symbol;
+}
+const re = /^[0-9a-f]+$/;
+export const FLAGS = t.brand(t.string, (s): s is t.Branded<string, B> => /^abc$/i.test(s), 'A');
+export const NEGATED = t.brand(t.string, (s): s is t.Branded<string, B> => !/^abc$/.test(s), 'B');
+export const COMPOUND = t.brand(
+  t.string,
+  (s): s is t.Branded<string, B> => /^abc$/.test(s) && s.length < 9,
+  'C',
+);
+export const NOT_A_LITERAL = t.brand(t.string, (s): s is t.Branded<string, B> => re.test(s), 'D');
+export const OTHER_SUBJECT = t.brand(
+  t.string,
+  (s): s is t.Branded<string, B> => /^abc$/.test('abc'),
+  'E',
+);
+export const NOT_TEST = t.brand(
+  t.string,
+  (s): s is t.Branded<string, B> => /^abc$/.exec(s) !== null,
+  'F',
+);
+export const MULTI_STATEMENT = t.brand(
+  t.string,
+  (s): s is t.Branded<string, B> => {
+    const trimmed = s.trim();
+    return /^abc$/.test(trimmed);
+  },
+  'G',
+);
+`;
+
+testCase(
+  'a predicate that is not a plain regex test is left erased',
+  UNEXTRACTABLE_BRANDS,
+  {
+    re: { type: 'any' },
+    FLAGS: { type: 'string', primitive: true },
+    NEGATED: { type: 'string', primitive: true },
+    COMPOUND: { type: 'string', primitive: true },
+    NOT_A_LITERAL: { type: 'string', primitive: true },
+    OTHER_SUBJECT: { type: 'string', primitive: true },
+    NOT_TEST: { type: 'string', primitive: true },
+    MULTI_STATEMENT: { type: 'string', primitive: true },
+  },
+);
+
 const LOCAL_REF = `
 import * as t from 'io-ts';
 const FOO = t.type({ foo: t.number });
