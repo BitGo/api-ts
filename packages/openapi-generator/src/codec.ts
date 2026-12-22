@@ -416,6 +416,76 @@ function parseTemplateLiteral(
   );
 }
 
+/**
+ * Recovers an OpenAPI `pattern` from a predicate of the exact shape
+ * `(s) => /regex/.test(s)`, optionally wrapped in a block with a single
+ * return.
+ *
+ * io-ts brand and refinement predicates are arbitrary functions, so they are
+ * normally invisible to the generated schema: a codec that tightens what it
+ * accepts produces a spec identical to the one before it, and breaking-change
+ * tooling that compares specs sees nothing. This one shape is the common case
+ * and is expressible in OpenAPI, so it is worth carrying over.
+ *
+ * Anything else — flags, a negation, a compound condition, a predicate over
+ * anything but its own parameter — returns undefined and keeps the previous
+ * behavior of erasing the predicate. JSON Schema `pattern` and
+ * `RegExp.prototype.test` share ECMA-262 semantics and are both unanchored,
+ * so the regex source carries over verbatim.
+ */
+function regexPredicatePattern(fn: swc.ArrowFunctionExpression): string | undefined {
+  const [param] = fn.params;
+  if (fn.params.length !== 1 || param?.type !== 'Identifier') {
+    return undefined;
+  }
+
+  if (fn.body === undefined) {
+    return undefined;
+  }
+
+  let body: swc.Expression;
+  if (fn.body.type === 'BlockStatement') {
+    const [stmt] = fn.body.stmts;
+    if (
+      fn.body.stmts.length !== 1 ||
+      stmt?.type !== 'ReturnStatement' ||
+      stmt.argument === undefined
+    ) {
+      return undefined;
+    }
+    body = stmt.argument;
+  } else {
+    body = fn.body;
+  }
+
+  if (body.type !== 'CallExpression' || body.callee.type !== 'MemberExpression') {
+    return undefined;
+  }
+
+  const { object, property } = body.callee;
+  if (
+    property.type !== 'Identifier' ||
+    property.value !== 'test' ||
+    object.type !== 'RegExpLiteral' ||
+    object.flags !== ''
+  ) {
+    return undefined;
+  }
+
+  const [arg] = body.arguments;
+  if (
+    body.arguments.length !== 1 ||
+    arg === undefined ||
+    arg.spread ||
+    arg.expression.type !== 'Identifier' ||
+    arg.expression.value !== param.value
+  ) {
+    return undefined;
+  }
+
+  return object.pattern;
+}
+
 export function parsePlainInitializer(
   project: Project,
   source: SourceFile,
@@ -445,6 +515,11 @@ export function parsePlainInitializer(
     init.type === 'CallExpression'
   ) {
     return parseCodecInitializer(project, source, init);
+  } else if (init.type === 'ArrowFunctionExpression') {
+    // Predicates reach the known-import handlers as plain arguments; carry the
+    // pattern along so `brand` can apply it to the codec it refines.
+    const pattern = regexPredicatePattern(init);
+    return E.right(pattern === undefined ? { type: 'any' } : { type: 'any', pattern });
   } else {
     return E.right({ type: 'any' });
   }

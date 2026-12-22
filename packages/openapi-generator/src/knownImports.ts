@@ -14,6 +14,26 @@ export type KnownImportEntry = Record<string, KnownCodec>;
 
 export type KnownImports = Record<string, KnownImportEntry>;
 
+/**
+ * Applies a `pattern` recovered from a brand predicate (see
+ * `regexPredicatePattern` in `codec.ts`) to the codec that predicate refines.
+ *
+ * OpenAPI cannot express an arbitrary predicate, but it can express this one,
+ * and an accurate `pattern` is both better documentation and the difference
+ * between a narrowed request field being visible to breaking-change tooling
+ * and being silently erased.
+ */
+function withPredicatePattern(schema: Schema, predicate: Schema | undefined): Schema {
+  if (
+    predicate?.pattern === undefined ||
+    schema.type !== 'string' ||
+    schema.pattern !== undefined
+  ) {
+    return schema;
+  }
+  return { ...schema, pattern: predicate.pattern };
+}
+
 function isOptional(schema: Schema): boolean {
   if (schema.type === 'undefined') {
     return true;
@@ -167,7 +187,7 @@ export const KNOWN_IMPORTS: KnownImports = {
         });
       }
     },
-    brand: (_, arg) => E.right(arg),
+    brand: (_, arg, predicate) => E.right(withPredicatePattern(arg, predicate)),
     UnknownRecord: () => E.right({ type: 'record', codomain: { type: 'any' } }),
     void: () => E.right({ type: 'undefined' }),
     identity: (_, arg) => E.right(arg),
